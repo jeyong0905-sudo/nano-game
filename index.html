@@ -809,7 +809,7 @@ function shoot(){
   net.sh++; shotsFired++;
   fireCD=(fireCD<0&&fireCD>-0.1?fireCD:0)+w.rate*(odT>0?0.62:1);
   sfx[w.sound]();
-  const muzzle=(tpK>0.5&&selfAv)?selfAv.userData.muzzle:guns[wIdx].userData.muzzle; muzzle.getWorldPosition(tmpV);
+  const muzzle=(tpK>0.5&&selfAv&&selfAv.visible)?selfAv.userData.muzzle:guns[wIdx].userData.muzzle; muzzle.getWorldPosition(tmpV);
   flash.position.copy(tmpV); flash.scale.setScalar(rand(0.2,0.32)*(w.sound==='sg'?1.6:w.sound==='sr'?1.4:1)); flash.material.rotation=Math.random()*6.28; flash.material.color.setHex(w.sound==='sr'?0xd6c8ff:0xffe1a0); flash.visible=true; flashLight.position.copy(tmpV); flashLight.intensity=3;
   setTimeout(()=>{flash.visible=false; flashLight.intensity=0;},40);
   // shell casing
@@ -898,7 +898,6 @@ function feed(e,hs){
 
 /* ---------- third-person view ---------- */
 let tpK=0, tpDist=0, selfAv=null;
-const _tb=new THREE.Vector3(), _tr=new THREE.Vector3();
 function tpWanted(){ const w=WEAPONS[wIdx]; return S.view==='tp' && !(w.scope&&ads) && !dead; }
 function makeSelfAvatar(){
   const col=PCOLORS[myColor%PCOLORS.length];
@@ -918,20 +917,34 @@ function makeSelfAvatar(){
   const mz=new THREE.Object3D(); mz.position.set(0,-0.05,-0.7); gp.add(mz);
   g.userData={legL,legR,gunPivot:gp,muzzle:mz}; g.visible=false; scene.add(g); return g;
 }
+const TP_SPOTS=[[2.9,0.85,0.45],[2.9,-0.85,0.45],[1.7,0.25,1.35],[0.15,0.5,1.6]]; // [back, side, up] right shoulder, left shoulder, overhead, straight up (back against a wall)
+const _tw=new THREE.Vector3(), _tp=new THREE.Vector3(), tpOff=new THREE.Vector3(); let tpSpot=0;
+function tpFree(piv,off){ const len=off.length(); _tw.copy(off).divideScalar(len); ray.set(piv,_tw); ray.near=0; ray.far=len+0.35;
+  const h=ray.intersectObjects([floor].concat(solids),false); return h.length?Math.max(0,h[0].distance-0.35):len; }
 function updateThirdPerson(dt,spd){
   tpK+=((tpWanted()?1:0)-tpK)*Math.min(1,dt*8); if(tpK<0.003) tpK=0;
   if(!selfAv) selfAv=makeSelfAvatar();
-  selfAv.visible=tpK>0.3 && !dead;
-  if(selfAv.visible){ const u=selfAv.userData, sw=Math.min(1,spd/6)*0.7;
+  const u=selfAv.userData;
+  if(tpK<=0){ tpDist=0; selfAv.visible=false; tpOff.set(0,0,0); return; }
+  // offset follows yaw only; pitch just turns the camera, so looking down shows the ground ahead of the player
+  const bx=Math.sin(yaw), bz=Math.cos(yaw), rx=Math.cos(yaw), rz=-Math.sin(yaw);
+  const look=clamp(-pitch,0,1.4), lift=look*0.9, pull=1-look*0.25, sink=clamp(pitch,0,1.4)*0.35;
+  _tp.copy(camera.position);
+  let best=-1, bestOff=null, bestScore=-1;
+  for(let i=0;i<TP_SPOTS.length;i++){ const [bk,sd,up]=TP_SPOTS[i];
+    const off=new THREE.Vector3(bx*bk*pull+rx*sd, Math.max(-0.9,up+lift-sink), bz*bk*pull+rz*sd);
+    const score=tpFree(_tp,off)/off.length()+(i===tpSpot?0.12:0)-i*0.02;
+    if(score>bestScore){ bestScore=score; best=i; bestOff=off; } }
+  tpSpot=best;
+  tpOff.lerp(bestOff,Math.min(1,dt*9));
+  // never let the smoothed camera sit inside geometry
+  const free=tpFree(_tp,tpOff), len=tpOff.length(), d=Math.min(len,free)*tpK;
+  _tw.copy(tpOff).divideScalar(len||1);
+  camera.position.addScaledVector(_tw,d); tpDist=d;
+  selfAv.visible=tpK>0.3 && !dead && d>0.9 && tpSpot!==3; // straight-up spot can't see the body; show the first-person gun instead
+  if(selfAv.visible){ const sw=Math.min(1,spd/6)*0.7;
     selfAv.position.set(pos.x,pos.y-1.6-landDip,pos.z); selfAv.rotation.y=yaw;
     u.legL.rotation.x=Math.sin(bob)*sw; u.legR.rotation.x=-Math.sin(bob)*sw; u.gunPivot.rotation.x=pitch+kickP*0.6-(sprint?0.5:0)-(reloadT>0?0.6:0); }
-  if(tpK<=0){ tpDist=0; return; }
-  _tb.set(0,0,1).applyQuaternion(camera.quaternion); _tr.set(1,0,0).applyQuaternion(camera.quaternion);
-  _tb.multiplyScalar(2.8).addScaledVector(_tr,0.95); _tb.y+=0.5;
-  let dist=_tb.length(); _tb.normalize();
-  ray.set(camera.position,_tb); ray.near=0; ray.far=dist+0.3;
-  const h=ray.intersectObjects([floor].concat(solids),false); if(h.length) dist=Math.max(0.25,h[0].distance-0.3);
-  dist*=tpK; camera.position.addScaledVector(_tb,dist); tpDist=dist;
 }
 function paintViewBtn(){ $('viewBtn').textContent=S.view==='tp'?'3인칭':'1인칭'; }
 function toggleView(){ S.view=S.view==='tp'?'fp':'tp'; store.set('arena-settings',S); paintViewBtn(); medal(S.view==='tp'?'3인칭 시점':'1인칭 시점'); }
@@ -1093,7 +1106,7 @@ function update(dt){
   const targetFov=baseFov+(w.adsFov-baseFov)*adsK*(w.scope?1:0.9)+(sprint?6:0);
   camera.fov+=(targetFov-camera.fov)*Math.min(1,dt*12); camera.updateProjectionMatrix();
   $('scope').style.opacity= w.scope&&adsK>0.85?'1':'0';
-  gunRoot.visible=!(w.scope&&adsK>0.85) && tpK<0.5;
+  gunRoot.visible=!(w.scope&&adsK>0.85) && (tpK<0.5 || !(selfAv&&selfAv.visible));
   $('cross').style.opacity= adsK>0.5?'0':'1';
   const spreadPx=((w.spread*(1-adsK))+(onGround?0:0.03))*innerHeight*1.2+6+recoilZ*6;
   const cr=$('cross').children; cr[0].style.top=(-spreadPx-8)+'px'; cr[1].style.top=spreadPx+'px'; cr[2].style.left=(-spreadPx-8)+'px'; cr[3].style.left=spreadPx+'px';
