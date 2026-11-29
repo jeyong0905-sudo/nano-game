@@ -141,6 +141,9 @@ html,body{height:100%;margin:0;overflow:hidden;background:var(--night);color:var
 .seg button{font:inherit;font-size:13px;padding:8px 4px;border-radius:8px;border:1px solid rgba(238,241,255,.22);background:transparent;color:var(--ink);cursor:pointer}
 .seg button[aria-pressed=true]{background:var(--ember);border-color:var(--ember);color:#1a1208;font-weight:600}
 .settings h3{margin:4px 0 0;font-size:12px;letter-spacing:.14em;color:var(--muted);font-weight:600}
+.chh{margin:8px 0 0;font-size:12px;letter-spacing:.14em;color:var(--muted);font-weight:600;text-align:left}
+.chrow.done{border-color:rgba(255,210,122,.45)}
+.chrow.done b{color:var(--gold)}
 @media (prefers-reduced-motion:reduce){#medal.pop{animation:none;opacity:1}}
 </style>
 
@@ -207,8 +210,17 @@ html,body{height:100%;margin:0;overflow:hidden;background:var(--night);color:var
       <button class="cls" data-cls="2" aria-pressed="false"><b>정찰</b><span>헤드샷 피해 증가<br>필살기: 투시 스캔</span></button>
     </div>
     <div class="row"><button class="btn" id="startBtn">혼자 하기</button><button class="btn" id="mpBtn" style="background:var(--teal)">친구와 함께</button></div>
-    <div class="row"><button class="btn ghost" id="setBtn1">설정</button></div>
+    <div class="row"><button class="btn ghost" id="chalBtn">챌린지</button><button class="btn ghost" id="setBtn1">설정</button></div>
     <div class="label" id="bestMenu">최고 기록 0</div>
+  </div>
+</div>
+
+<div class="panel" id="chal" hidden>
+  <div class="card">
+    <div class="final" style="font-size:40px">챌린지</div>
+    <p class="sub">달성하면 경험치를 받아 계급이 올라가요. 기록은 이 브라우저에 저장돼요.</p>
+    <div id="chalList" style="display:grid;gap:8px;width:100%"></div>
+    <button class="btn" id="chalBack">돌아가기</button>
   </div>
 </div>
 
@@ -566,6 +578,7 @@ let landDip=0, hitStop=0, mode='solo', cls=clamp(store.get('arena-class',0)|0,0,
 
 /* ---------- enemies ---------- */
 const eyeMat=new THREE.MeshBasicMaterial({color:0xfff2d6});
+const hitboxMat=new THREE.MeshBasicMaterial({visible:false}); // invisible, larger hit area for drones
 const armorMat=new THREE.MeshStandardMaterial({color:0x2a2f48,roughness:.45,metalness:.6,flatShading:true});
 const glowCache={};
 function glowSprite(color,size,op=0.8){ const k=color+'_'+op; if(!glowCache[k]) glowCache[k]=new THREE.SpriteMaterial({map:softTex,color,transparent:true,opacity:op,blending:THREE.AdditiveBlending,depthWrite:false});
@@ -616,6 +629,7 @@ function makeEnemy(type){
     part(bm?new THREE.TetrahedronGeometry(0.55,0):sn?new THREE.OctahedronGeometry(0.5,0):new THREE.IcosahedronGeometry(0.5,0),mat,0,0,0);
     e.ring=part(new THREE.TorusGeometry(sn?0.95:0.78,0.05,6,24),new THREE.MeshBasicMaterial({color:big?0xff9fd8:sn?0xd2b8ff:0xffd27a}),0,0,0); e.ring.rotation.x=Math.PI/2;
     part(new THREE.SphereGeometry(0.17,10,10),eyeMat,0,0,0.42,true);
+    part(new THREE.SphereGeometry(sn?1.0:0.9,12,8),hitboxMat,0,0,0);
     part(new THREE.CylinderGeometry(0.23,0.23,0.08,14),armorMat,0,0,0.4).rotation.x=Math.PI/2;
     const finG=new THREE.BoxGeometry(0.5,0.05,0.28);
     for(const sx of [-1,1]){ const f=part(finG,armorMat,sx*0.55,0,-0.05); f.rotation.z=sx*0.35; const tip=new THREE.Mesh(new THREE.BoxGeometry(0.06,0.06,0.3),new THREE.MeshBasicMaterial({color:def.color})); tip.position.set(sx*0.8,sx*0.1,-0.05); grp.add(tip); }
@@ -663,8 +677,8 @@ function resetGame(){
   $('bossBar').hidden=true; $('feed').innerHTML=''; paintStreak(); initCrates(); updateHUD(); if(mode==='solo') nextWave(); else pvpSpawn();
 }
 function nextWave(){
-  if(wave>0){ const bonus=200*wave; score+=bonus; waveReward(); showBanner('웨이브 '+wave+' 클리어','보너스 +'+bonus+' · 체력 +25 · 수류탄 충전'); }
-  wave++; spawnList=buildWave(wave); spawnT=0; interT= wave===1?2.2:4;
+  if(wave>0){ if(!waveHurt) chEvent('nohit'); const bonus=200*wave; score+=bonus; waveReward(); showBanner('웨이브 '+wave+' 클리어','보너스 +'+bonus+' · 체력 +25 · 수류탄 충전'); }
+  wave++; waveHurt=false; chEvent('wave',{n:wave,diff:S.diff|0}); spawnList=buildWave(wave); spawnT=0; interT= wave===1?2.2:4;
   setTimeout(()=>{ if(state==='play'||state==='paused'){ showBanner('웨이브 '+wave, wave%5===0?'보스 웨이브':''); sfx.wave(); } }, wave===1?0:1800);
   updateHUD();
 }
@@ -800,11 +814,13 @@ function shoot(){
     ray.setFromCamera(new THREE.Vector2(Math.cos(a)*r*2,Math.sin(a)*r*2*camera.aspect),camera); ray.far=w.range;
     const hits=ray.intersectObjects(targets,false);
     let end=null; const seen=new Set();
-    for(const h of hits){
+    for(let h of hits){
       const e=h.object.userData.enemy||h.object.userData.player;
       if(!e){ end=h.point; sparks(h.point,0xffc890,4,4); if(p<3||Math.random()<0.4) bulletHole(h,w.sound==='sr'); if(Math.random()<0.25) sfx.ric(); break; }
       if(seen.has(e)) continue; seen.add(e);
-      const core=h.object.userData.core; const fall=w.sound==='sg'?clamp(1.25-h.distance/22,0.35,1):1;
+      const coreHit=h.object.userData.core?h:hits.find(x=>x.object.userData.core&&(x.object.userData.enemy||x.object.userData.player)===e);
+      const core=!!coreHit; if(coreHit) h=coreHit;
+      const fall=w.sound==='sg'?clamp(1.25-h.distance/22,0.35,1):1;
       const d=w.dmg*fall*(core?w.hs*CLASSES[cls].hs:1)*(odT>0?1.25:1)*(dmgBoostT>0?1.5:1)*(e.isPlayer&&w.sound==='sr'?0.75:1);
       const t=tally.get(e)||{d:0,hs:false,pt:h.point}; t.d+=d; t.hs=t.hs||core; tally.set(e,t);
       anyHit=true; anyHS=anyHS||core;
@@ -852,6 +868,7 @@ function killEnemy(e,hs,by){
   if(streak===6&&!strikeReady){ strikeReady=true; paintStreak(); medal('6연속 처치 · 궤도 타격 준비'); }
   if(streak===10) medal('10연속 처치 · 무적의 사수');
   sfx.kill();
+  chEvent('kill',{type:e.type,hs,src:killSrc,w:WEAPONS[wIdx].sound}); chEvent('streak',{n:streak}); if(multi>=2) chEvent('multi'); if(e.type==='boss') chEvent('boss');
   const c=e.grp.position.clone();
   debris(c.clone().setY(e.type==='walker'?1.2:c.y),e.def.color,e.type==='boss'?40:e.type==='heavy'?16:10,e.type==='boss'?0.45:0.16);
   boom(c.clone().setY(e.type==='walker'?1.2:c.y),e.type==='boss'?8:e.type==='heavy'?3:2,e.type==='boss'?0xff4d5e:0xffa14d);
@@ -882,7 +899,7 @@ function throwNade(){
 }
 function explode(at){
   boom(at,5.5); sfx.boom(); addShake(Math.max(0,1.4-at.distanceTo(pos)*0.06));
-  killSrc='수류탄';
+  killSrc='수류탄'; const k0=kills;
   for(const e of enemies.slice()){
     const c=e.type==='walker'?e.grp.position.clone().setY(1.2):e.grp.position;
     const d=c.distanceTo(at)-e.radius*0.5;
@@ -891,7 +908,7 @@ function explode(at){
   if(mode==='pvp'){ net.ex=[r2(at.x),r2(at.y),r2(at.z),++net.exN];
     for(const rec of remotes.values()){ if(!rec.alive) continue; const c=rec.grp.position.clone(); c.y+=1.1; const d=c.distanceTo(at);
       if(d<5.5){ const dmg=110*(1-d/5.5)+20; chargeUlt(dmg); pvpHit(rec,dmg,false,c); } } }
-  killSrc=null;
+  killSrc=null; if(kills>k0) chEvent('nadeBurst',{n:kills-k0});
   const pd=Math.hypot(at.x-pos.x,at.z-pos.z);
   lastAttacker=null;
   if(pd<3.2) hurt(Math.round(20*(1-pd/3.2)),at);
@@ -965,7 +982,7 @@ function hurt(dmg,src){
   if(dead) return;
   if(ultKind==='shield'&&ultT>0) dmg*=0.3;
   if(armor>0){ const a=Math.min(armor,dmg*0.7); armor-=a; dmg-=a; }
-  hp-=dmg; lastHurt=time; addShake(0.5+dmg*0.02); sfx.hurt();
+  hp-=dmg; lastHurt=time; if(dmg>0) waveHurt=true; addShake(0.5+dmg*0.02); sfx.hurt();
   if(streak>0){ streak=0; }
   $('vig').style.opacity='0.9';
   if(src){ const dx=src.x-pos.x, dz=src.z-pos.z; const f=dx*-Math.sin(yaw)+dz*-Math.cos(yaw), r=dx*Math.cos(yaw)+dz*-Math.sin(yaw);
@@ -1214,7 +1231,7 @@ function paintUlt(){ const pct=Math.floor(ult/ULT_NEED*100); $('ultFill').style.
 function setScan(on){ for(const e of enemies){ e.mat.depthTest=!on; e.grp.renderOrder=on?5:0; } for(const r of remotes.values()){ if(r.mat){ r.mat.depthTest=!on; r.grp.renderOrder=on?5:0; } } }
 function useUlt(){
   if(state!=='play'||dead||ult<ULT_NEED||ultT>0) return;
-  ult=0; ultKind=CLASSES[cls].ult; sfx.ult(); addShake(0.4);
+  ult=0; ultKind=CLASSES[cls].ult; sfx.ult(); addShake(0.4); chEvent('ult');
   const od=$('od');
   if(ultKind==='dash'){ ultT=5; moveVel.x+=-Math.sin(yaw)*24; moveVel.z+=-Math.cos(yaw)*24; odT=Math.max(odT,5); medal('돌진 + 난사!'); od.style.boxShadow='inset 0 0 90px rgba(255,122,61,.6)'; }
   else if(ultKind==='shield'){ ultT=6; hp=Math.min(maxHp,hp+45); medal('방어막 전개'); od.style.boxShadow='inset 0 0 90px rgba(79,224,207,.6)'; }
@@ -1257,7 +1274,7 @@ function updateCrates(dt){
     if(c.state==='falling'){ c.y-=dt*9; if(c.y<=0.4){ c.y=0.4; c.state='ready'; sparks(new THREE.Vector3(c.x,0.2,c.z),0xffd27a,8,3); } c.mesh.position.y=c.y; }
     c.mesh.rotation.y+=dt*1.2;
     if(c.state==='ready' && Math.hypot(c.x-pos.x,c.z-pos.z)<1.3 && Math.abs(pos.y-1.6-0)<1.2){
-      const r=REWARDS[Math.floor(Math.random()*REWARDS.length)]; r[1](); medal('보급: '+r[0]); sfx.pickup();
+      const r=REWARDS[Math.floor(Math.random()*REWARDS.length)]; r[1](); medal('보급: '+r[0]); sfx.pickup(); chEvent('crate');
       if(c.pad){ net.pk[c.i]=(net.pk[c.i]||0)+1; removeCrate(c); } else { removeCrate(c); crates.splice(k,1); }
       updateHUD();
     }
@@ -1404,6 +1421,7 @@ function remoteShot(rec,s){
   const dd=from.distanceTo(pos); sfxGain=clamp(1-dd/55,0.06,1)*0.8; sfx[w.sound](); sfxGain=1;
 }
 function onMyKill(rec,n){
+  chEvent('pvpKill',{n}); chEvent('streak',{n:streak+n}); if(time-multiT<2.5) chEvent('multi');
   streak+=n; hitStop=0.07; addShake(0.35); bestStreak=Math.max(bestStreak,streak); sfx.kill(); hitMarker('kill');
   multi = time-multiT<2.5 ? multi+n : n; multiT=time;
   medal(multi>=2?(multi===2?'더블 킬':multi===3?'트리플 킬':'학살!'):'처치 · '+rec.name);
@@ -1512,7 +1530,7 @@ function netTick(dt){
         const alive=(dead?[]:[{name:nick,me:true}]).concat(aliveRemotes().map(r=>({name:r.name,me:false,rec:r})));
         if(alive.length<=1){
           roundEndT=5; const w=alive[0];
-          if(w&&w.me){ myRw++; totalXp+=60; store.set('arena-xp',totalXp); }
+          if(w&&w.me){ chEvent('sdWin'); myRw++; totalXp+=60; store.set('arena-xp',totalXp); }
           let top=myRw, topName=nick; for(const rec of remotes.values()){ const v=(rec.rw||0)+(w&&w.rec===rec?1:0); if(v>top){ top=v; topName=rec.name; } }
           if(top>=ruleWin()){ showBanner(topName+' 최종 승리!','5초 뒤 새 매치가 시작돼요'); if(w&&w.me&&myRw>=ruleWin()){ totalXp+=300; store.set('arena-xp',totalXp); } }
           else showBanner(w?w.name+' 라운드 승리!':'무승부','5초 뒤 다음 라운드');
@@ -1566,6 +1584,7 @@ function coopHit(e,d,hs,pt){
   return e.hp<=0;
 }
 function onCoopKill(){
+  chEvent('kill',{}); chEvent('streak',{n:streak+1}); if(time-multiT<1.8) chEvent('multi');
   kills++; streak++; hitStop=0.07; addShake(0.35); bestStreak=Math.max(bestStreak,streak); score+=120; sfx.kill(); hitMarker('kill');
   multi = time-multiT<1.8 ? multi+1 : 1; multiT=time;
   if(multi>=2){ score+=50*multi; medal(multi===2?'더블 킬':multi===3?'트리플 킬':'학살!'); }
@@ -1614,7 +1633,7 @@ function animateAvatars(dt){
   }
 }
 function syncMirrors(h,dt){
-  if((h.wv|0)!==coopWave){ const nw=h.wv|0; if(coopWave>0 && nw>coopWave){ const bonus=200*coopWave; score+=bonus; waveReward(); } coopWave=nw; wave=nw; if(nw>0){ showBanner('웨이브 '+nw, nw%5===0?'보스 웨이브':'함께 막아내세요'); sfx.wave(); } }
+  if((h.wv|0)!==coopWave){ const nw=h.wv|0; if(coopWave>0 && nw>coopWave){ const bonus=200*coopWave; score+=bonus; waveReward(); } coopWave=nw; wave=nw; if(nw>0){ chEvent('wave',{n:nw,diff:S.diff|0}); showBanner('웨이브 '+nw, nw%5===0?'보스 웨이브':'함께 막아내세요'); sfx.wave(); } }
   wave=coopWave; coopSl=h.sl|0;
   const list=Array.isArray(h.en)?h.en:[]; const seen=new Set();
   for(const it of list){ if(!Array.isArray(it)) continue; const id=it[0]|0, type=ETYPES[it[1]|0]||'scout'; seen.add(id);
@@ -1688,6 +1707,82 @@ function coopTick(dt){
 }
 
 
+/* ---------- challenges: permanent achievements + 3 daily challenges ---------- */
+const CH_PERM=[
+ {id:'hs100',name:'명사수',desc:'헤드샷으로 100번 처치',goal:100,xp:1500,on:{kill:d=>d.hs?1:0}},
+ {id:'bomb50',name:'폭탄 처리반',desc:'자폭 드론 50마리 처치',goal:50,xp:1200,on:{kill:d=>d.type==='bomber'?1:0}},
+ {id:'boss3',name:'코어 파괴자',desc:'보스 3번 격파',goal:3,xp:1500,on:{boss:()=>1}},
+ {id:'wave10',name:'버티기 달인',desc:'한 게임에서 웨이브 10 도달',goal:10,xp:1500,max:true,on:{wave:d=>d.n}},
+ {id:'hard8',name:'지옥 훈련',desc:'어려움 난이도에서 웨이브 8 도달',goal:8,xp:2500,max:true,on:{wave:d=>d.diff===2?d.n:0}},
+ {id:'streak10',name:'무적의 사수',desc:'10연속 처치',goal:10,xp:1000,max:true,on:{streak:d=>d.n}},
+ {id:'nade3',name:'일석삼조',desc:'수류탄 한 번에 3마리 처치',goal:3,xp:800,max:true,on:{nadeBurst:d=>d.n}},
+ {id:'nohit5',name:'무결점',desc:'피해 없이 웨이브 클리어 5번',goal:5,xp:1200,on:{nohit:()=>1}},
+ {id:'snipe30',name:'저격 장인',desc:'저격총 헤드샷으로 30번 처치',goal:30,xp:1000,on:{kill:d=>d.hs&&d.w==='sr'&&!d.src?1:0}},
+ {id:'pvp50',name:'아레나 챔피언',desc:'대전 모드에서 50킬',goal:50,xp:1500,on:{pvpKill:d=>d.n}},
+ {id:'sd10',name:'최후의 생존자',desc:'서든데스 라운드 10승',goal:10,xp:1500,on:{sdWin:()=>1}},
+ {id:'crate30',name:'보급 수집가',desc:'보급 상자 30개 획득',goal:30,xp:600,on:{crate:()=>1}}];
+const CH_DAILY=[
+ {id:'d_kill',name:'로봇 80마리 처치',goal:80,on:{kill:()=>1}},
+ {id:'d_hs',name:'헤드샷 처치 20번',goal:20,on:{kill:d=>d.hs?1:0}},
+ {id:'d_wave',name:'한 게임에서 웨이브 7 도달',goal:7,max:true,on:{wave:d=>d.n}},
+ {id:'d_bomb',name:'자폭 드론 12마리 처치',goal:12,on:{kill:d=>d.type==='bomber'?1:0}},
+ {id:'d_nade',name:'수류탄으로 8마리 처치',goal:8,on:{kill:d=>d.src==='수류탄'?1:0}},
+ {id:'d_ult',name:'필살기 5번 사용',goal:5,on:{ult:()=>1}},
+ {id:'d_sg',name:'샷건으로 30마리 처치',goal:30,on:{kill:d=>d.w==='sg'&&!d.src?1:0}},
+ {id:'d_sr',name:'저격총으로 15마리 처치',goal:15,on:{kill:d=>d.w==='sr'&&!d.src?1:0}},
+ {id:'d_crate',name:'보급 상자 6개 획득',goal:6,on:{crate:()=>1}},
+ {id:'d_multi',name:'더블 킬 이상 6번',goal:6,on:{multi:()=>1}},
+ {id:'d_nohit',name:'피해 없이 웨이브 1번 클리어',goal:1,on:{nohit:()=>1}}];
+const DAILY_XP=400;
+let chState=store.get('arena-ch',null); if(!chState||typeof chState!=='object'||!chState.p) chState={p:{},d:{}};
+let waveHurt=false;
+function todayKey(){ const t=new Date(); return t.getFullYear()+'-'+(t.getMonth()+1)+'-'+t.getDate(); }
+function dailyState(){
+  const k=todayKey(); let ds=store.get('arena-daily',null);
+  if(!ds||ds.k!==k||!Array.isArray(ds.ids)){ let h=7; for(const c of k) h=(Math.imul(h,31)+c.charCodeAt(0))>>>0;
+    const pool=CH_DAILY.map(c=>c.id), ids=[]; while(ids.length<3){ h=(Math.imul(h,1103515245)+12345)>>>0; ids.push(pool.splice(h%pool.length,1)[0]); }
+    ds={k,ids,p:{},d:{}}; store.set('arena-daily',ds); }
+  return ds;
+}
+function chApply(c,st,type,data,onDone){
+  const f=c.on[type]; if(!f||st.d[c.id]) return false;
+  const v=+f(data)||0; if(v<=0) return false;
+  const cur=st.p[c.id]||0, nv=c.max?Math.max(cur,v):cur+v; if(nv===cur) return false;
+  st.p[c.id]=Math.min(c.goal,nv); if(nv>=c.goal){ st.d[c.id]=1; onDone(c); } return true;
+}
+const chQueue=[]; let chT=null;
+function chToast(t){ chQueue.push(t); if(!chT) chNext(); }
+function chNext(){ const t=chQueue.shift(); if(!t){ chT=null; return; } medal(t); chT=setTimeout(chNext,1600); }
+function chEvent(type,data={}){
+  let a=false, b=false;
+  for(const c of CH_PERM) if(chApply(c,chState,type,data,c=>{ totalXp+=c.xp; store.set('arena-xp',totalXp); chToast('도전 과제 달성 · '+c.name+' +'+c.xp+'XP'); })) a=true;
+  if(a) store.set('arena-ch',chState);
+  const ds=dailyState();
+  for(const id of ds.ids){ const c=CH_DAILY.find(x=>x.id===id); if(c&&chApply(c,ds,type,data,c=>{ totalXp+=DAILY_XP; store.set('arena-xp',totalXp); chToast('일일 챌린지 완료 · '+c.name+' +'+DAILY_XP+'XP'); })) b=true; }
+  if(b) store.set('arena-daily',ds);
+}
+function chRow(name,desc,cur,goal,done,xp){
+  const r=document.createElement('div'); r.className='rank chrow'+(done?' done':'');
+  const top=document.createElement('div'); top.style.cssText='display:flex;justify-content:space-between;gap:8px';
+  const l=document.createElement('span'); const b=document.createElement('b'); b.textContent=(done?'✓ ':'')+name; l.appendChild(b);
+  if(desc){ const d=document.createElement('div'); d.className='small'; d.style.letterSpacing='0'; d.textContent=desc; l.appendChild(d); }
+  const rt=document.createElement('span'); rt.className='small'; rt.style.whiteSpace='nowrap'; rt.textContent=`${Math.min(cur,goal)} / ${goal} · ${xp}XP`;
+  top.append(l,rt); const bar=document.createElement('div'); bar.className='hpbar'; const f=document.createElement('div'); f.className='hpfill'; f.style.width=Math.min(100,cur/goal*100)+'%'; bar.appendChild(f);
+  r.append(top,bar); return r;
+}
+function renderChal(){
+  const ds=dailyState(), box=$('chalList'); box.textContent='';
+  const h=t=>{ const e=document.createElement('h3'); e.className='chh'; e.textContent=t; box.appendChild(e); };
+  h('일일 챌린지 · 자정에 바뀌어요');
+  for(const id of ds.ids){ const c=CH_DAILY.find(x=>x.id===id); if(c) box.appendChild(chRow(c.name,'',ds.p[id]||0,c.goal,!!ds.d[id],DAILY_XP)); }
+  const n=CH_PERM.filter(c=>chState.d[c.id]).length; h(`도전 과제 · ${n} / ${CH_PERM.length}`);
+  for(const c of CH_PERM) box.appendChild(chRow(c.name,c.desc,chState.p[c.id]||0,c.goal,!!chState.d[c.id],c.xp));
+}
+function paintChalBtn(){ const ds=dailyState(); const n=ds.ids.filter(id=>ds.d[id]).length; $('chalBtn').textContent=`챌린지 ${n}/3`; }
+$('chalBtn').addEventListener('click',()=>{ $('menu').hidden=true; $('chal').hidden=false; renderChal(); });
+$('chalBack').addEventListener('click',()=>{ $('chal').hidden=true; $('menu').hidden=false; paintChalBtn(); paintRank($('rankBox')); });
+paintChalBtn();
+
 /* ---------- first-run guide ---------- */
 let tutDone=store.get('arena-tut',{})||{}, tutCur=null, tutT=0, tutStartPos=null, shotsFired=0, fpsProbe={done:true};
 const TIPS={
@@ -1731,7 +1826,7 @@ function start(){
 }
 function pause(){ if(state!=='play') return; state='paused'; firing=false; ads=false; autoFiring=false; $('paused').hidden=false; }
 function resume(){ if(state!=='paused') return; state='play'; $('paused').hidden=true; ensureAudio(); tryLock(); last=performance.now(); }
-function toMenu(){ $('tip').hidden=true; tutCur=null; leaveRoom(); mode='solo'; dead=false; setScan(false); state='menu'; clearWorld(); showHUD(false); for(const id of ['over','paused','settings']) $(id).hidden=true; $('menu').hidden=false; paintRank($('rankBox')); setupBackdrop(); try{ if(document.pointerLockElement) document.exitPointerLock(); }catch(e){} }
+function toMenu(){ $('tip').hidden=true; tutCur=null; leaveRoom(); mode='solo'; dead=false; setScan(false); state='menu'; clearWorld(); showHUD(false); for(const id of ['over','paused','settings']) $(id).hidden=true; $('menu').hidden=false; paintRank($('rankBox')); paintChalBtn(); setupBackdrop(); try{ if(document.pointerLockElement) document.exitPointerLock(); }catch(e){} }
 function gameOver(){
   state='over'; $('tip').hidden=true; tutCur=null; firing=false; ads=false; autoFiring=false;
   try{ if(document.pointerLockElement) document.exitPointerLock(); }catch(e){}
